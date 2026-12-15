@@ -27,7 +27,7 @@ class ProductsController < ApplicationController
 
   def update
     if @product.update(product_params)
-      redirect_to  @product
+      redirect_to @product
     else
       render :edit, status: :unprocessable_entity
     end
