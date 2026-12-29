@@ -4,6 +4,7 @@ on: pull_request_target
 permissions:
   contents: write
   pull-requests: write
+  checks: read
 
 jobs:
   dependabot:
@@ -16,11 +17,34 @@ jobs:
         uses: dependabot/fetch-metadata@v3
         with:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
-      - name: Enable auto-merge for Dependabot PRs
+      - name: Wait for checks and merge Dependabot PRs
         if: |
           steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
           steps.metadata.outputs.update-type == 'version-update:semver-minor'
-        run: gh pr merge --auto --merge "$PR_URL"
+        run: |
+          # PR作成直後はチェック未完了で unstable 状態のため、
+          # gh pr merge --auto が弾かれることがある。
+          # 自分以外のチェック完了を待ってから通常マージする。
+          for i in $(seq 1 60); do
+            pending=$(gh api "repos/$REPO/commits/$SHA/check-runs" \
+              --jq '[.check_runs[] | select(.name != "dependabot") | select(.status != "completed")] | length')
+            failed=$(gh api "repos/$REPO/commits/$SHA/check-runs" \
+              --jq '[.check_runs[] | select(.name != "dependabot") | select(.status == "completed") | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length')
+            echo "attempt $i: pending=$pending failed=$failed"
+            if [ "$failed" -gt 0 ]; then
+              echo "Some checks failed; not merging."
+              exit 1
+            fi
+            if [ "$pending" -eq 0 ]; then
+              gh pr merge --merge "$PR_URL"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "Timed out waiting for checks."
+          exit 1
         env:
           PR_URL: ${{github.event.pull_request.html_url}}
+          REPO: ${{github.repository}}
+          SHA: ${{github.event.pull_request.head.sha}}
           GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
